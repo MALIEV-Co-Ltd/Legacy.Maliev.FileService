@@ -1,0 +1,210 @@
+name: FileService historical causal witness
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/file-historical-causal-witness.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  historical-witness:
+    name: historical-only
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      MalievWorkspaceRoot: ${{ github.workspace }}/.dependencies
+      VSTestCollect: XPlat Code Coverage
+      VSTestLogger: trx
+      VSTestResultsDirectory: ${{ github.workspace }}/runner-results
+    steps:
+      - name: Check out FileService
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 8d75362ab65770539340310db2026832056d45bd
+      - name: Authenticate immutable historical FileService
+        run: test "$(git rev-parse HEAD)" = "8d75362ab65770539340310db2026832056d45bd"
+      - name: Check out Legacy.Maliev.ServiceDefaults
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: MALIEV-Co-Ltd/Legacy.Maliev.ServiceDefaults
+          ref: 7edcd961024868513fd5f373cab3dcb261197f77
+          path: .dependencies/Legacy.Maliev.ServiceDefaults
+          persist-credentials: false
+      - name: Check out Legacy.Maliev.CompatibilityContracts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: MALIEV-Co-Ltd/Legacy.Maliev.CompatibilityContracts
+          ref: 78e48ffc4ee000df0510cba5e7c7a3c4c4d539d7
+          path: .dependencies/Legacy.Maliev.CompatibilityContracts
+          persist-credentials: false
+      - name: Check out approved offline image-plan producer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: MALIEV-Co-Ltd/Legacy.Maliev.Workflows
+          ref: 0159e67a033712a7120d52173819e8bde214cf6e
+          path: .dependencies/Legacy.Maliev.Workflows
+          persist-credentials: false
+      - name: Check out immutable strict File consumer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: MALIEV-Co-Ltd/Legacy.Maliev.Intranet
+          ref: 3f5f7542c93cb085757130971c4fc7cf61043f01
+          path: .dependencies/Legacy.Maliev.Intranet
+          persist-credentials: false
+      - name: Verify exact consumer source before compilation
+        run: |
+          git -C .dependencies/Legacy.Maliev.Intranet show 3f5f7542c93cb085757130971c4fc7cf61043f01:Legacy.Maliev.Intranet/PurchaseOrders/LegacyFileClient.cs | sha256sum | awk '$1 != "98a4b2954e9dede6c3d237af1ae9b42198dec7f61835af22a61e601ded731bea" { exit 1 }'
+          echo 'a4a31a998cc168709d0914fa19b4836f5da219c73a3d6f99c7a2e40d15429758  .dependencies/Legacy.Maliev.Intranet/Legacy.Maliev.Intranet/PurchaseOrders/LegacyFileClient.cs' | sha256sum --check --strict
+      - name: Select the hosted SDK for owned startup children
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 10.0.x
+      - name: Supply the exact job SDK host to startup fixtures
+        shell: bash
+        run: |
+          host=$(command -v dotnet)
+          test -x "$host"
+          echo "DOTNET_HOST_PATH=$host" >> "$GITHUB_ENV"
+      - name: Validate .NET solution
+        uses: MALIEV-Co-Ltd/Legacy.Maliev.Workflows/actions/dotnet-validate@e3a6093324a24968876782153286f52db8b29fd8
+        with:
+          solution: Legacy.Maliev.FileService.slnx
+          use-local-maliev-dependencies: 'true'
+      - name: Require original eight and seven additional startup boundary regressions
+        shell: bash
+        env:
+          GITHUB_ACTIONS: 'false'
+        run: |
+          set -euo pipefail
+          test "$(command -v dotnet)" = "$DOTNET_HOST_PATH"
+          timeout 600 dotnet test Legacy.Maliev.FileService.Tests/Legacy.Maliev.FileService.Tests.csproj --configuration Release --no-build --no-restore --filter FullyQualifiedName~FileStartupBoundaryTests --logger 'trx;LogFileName=startup.trx' --results-directory startup-results
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          import sys
+          sys.path.insert(0, 'scripts')
+          from prove_local_date import read_trx, reviewed_startup_additions, prior_inventory, require
+          tree = ET.parse('startup-results/startup.trx')
+          ns = {'t': 'http://microsoft.com/schemas/VisualStudio/TeamTest/2010'}
+          results = tree.findall('./t:Results/t:UnitTestResult', ns)
+          from collections import Counter
+          prefix = 'Legacy.Maliev.FileService.Tests.Startup.FileStartupBoundaryTests.'
+          expected = {
+              prefix + 'ActualApiEntryPoint_FailsOnceWithPrivateMetadataAndNoPlaintextFallback': 2,
+              prefix + 'EmbeddedNormalProgram_PreservesOriginalInitializationFailureAndCallerExitCode': 1,
+              prefix + 'StreamingReader_EnforcesBoundWithoutTruncatingAssertions': 2,
+              prefix + 'PartialStartUncertainty_RetainsExactHandleDirectoryAndOriginalFailure': 1,
+              prefix + 'UnsettledReaders_PreventDisposalAndRemovalUntilBothActuallyFinish': 1,
+              prefix + 'DirectoryCleanupFailure_PreservesPrimaryAndEveryCleanupFailureForRecovery': 1,
+          }
+          # Strict execution joins cover the entire additive roster before retaining
+          # the original eight-case gate below unchanged.
+          joined = read_trx('startup-results/startup.trx')
+          original = Counter({(row['className'], row['method'], row['testName']): row['executions']
+                              for row in prior_inventory()['rows'] if row['className'] == prefix.rstrip('.')})
+          additions = reviewed_startup_additions()
+          require(sum(original.values()) == 8 and sum(additions.values()) == 7, 'Startup scope changed')
+          require(len(joined) == 15 and Counter((row['class'], row['method'], row['name']) for row in joined)
+                  == original + additions, 'Expected exact original eight plus reviewed seven startup identities')
+          require(all(row['outcome'] == 'Passed' and not row['errorInfo'] for row in joined),
+                  'All fifteen startup cases must pass without ErrorInfo')
+          definitions = tree.findall('./t:TestDefinitions/t:UnitTest', ns)
+          definitions = [definition for definition in definitions
+                         if definition.find('t:TestMethod', ns).get('className', '').split(',', 1)[0].strip()
+                         + '.' + definition.find('t:TestMethod', ns).get('name', '').split('(', 1)[0] in expected]
+          original_ids = {definition.get('id') for definition in definitions}
+          results = [row for row in results if row.get('testId') in original_ids]
+          by_id = {}
+          for definition in definitions:
+              identity = definition.get('id')
+              method = definition.find('t:TestMethod', ns)
+              if not identity or identity in by_id or method is None:
+                  raise SystemExit('Missing or duplicated startup definition identity')
+              class_name = method.get('className', '').split(',', 1)[0].strip()
+              method_name = method.get('name', '').split('(', 1)[0]
+              by_id[identity] = class_name + '.' + method_name
+          ids = [row.get('testId') for row in results]
+          names = [row.get('testName', '') for row in results]
+          actual = Counter(by_id.get(identity, '') for identity in ids)
+          if (actual != expected or len(by_id) != 8 or set(ids) != set(by_id)
+                  or len(set(ids)) != 8 or len(set(names)) != 8
+                  or any(row.get('outcome') != 'Passed' for row in results)):
+              raise SystemExit('Expected all eight distinct passing startup boundary definitions and results')
+          PY
+      - name: Prove legacy machine-local upload date causally
+        timeout-minutes: 25
+        run: |-
+          python3 -B -m unittest discover -s scripts -p test_prove_local_date.py
+          python3 -B scripts/prove_local_date.py runner-results
+      - name: Gate owned production coverage
+        run: python3 scripts/verify-runner-coverage.py runner-results
+      - name: Project bounded evidence without publishing runner logs
+        shell: bash
+        run: |
+          mkdir -p historical-summary
+          python3 - runner-results > historical-summary/receipt.json <<'PYCODE'
+          """Private candidate: project two completed historical receipts without paths or raw logs."""
+          import hashlib,json,re,sys
+          from pathlib import Path
+          
+          HEAD='8d75362ab65770539340310db2026832056d45bd'
+          SPEC={
+           'local-date-causal':({'baselineControllerSource':'9bf31c5ab0f72ef1fcbd6afbde4d51da59ec6826',
+              'immutableBaselineBlob':'ef56c94c81e3f70285df9ec102ee070935990f18',
+              'immutableBaselineControllerSha256':'581a73156f78913cff6acd86f375ddf9f777d6a0458959fd17e182e629a655db'},
+             ('baselineSixLocalFailedEightControlsPassed','candidateFourteenPassed','prior1567IdentitiesRetained')),
+           'delete-literal-causal':({'baselineCommit':'1e0844ec72974ad1905b45461fef33e22f403640',
+              'baselineBlob':'9da9db6f483a9099daa44383f1c25a9eec16b73e',
+              'baselineServiceSha256':'78460169e33179b87cd97c6eac03aab44148e920f640f500d8a11fca51344cc7'},
+             ('baselineTenControlsPassedThirteenExpectedFailures','candidate23Passed')),
+          }
+          EXPECTED={'candidate.trx','baseline.trx','restored-full.trx'}
+          def require(ok,msg):
+              if not ok:raise ValueError(msg)
+          def digest(path,limit):
+              require(path.is_file() and not path.is_symlink(), 'Evidence file is missing or is a link')
+              require(path.stat().st_size<=limit,'Evidence file exceeds limit')
+              h=hashlib.sha256()
+              with path.open('rb') as f:
+                  for chunk in iter(lambda:f.read(1<<20),b''):h.update(chunk)
+              return h.hexdigest()
+          def uniq(pairs):
+              out={}
+              for k,v in pairs:
+                  require(k not in out,'Repeated JSON key')
+                  out[k]=v
+              return out
+          def project(root):
+              result={'schema':'historical-receipt-summary/v1','sourceHead':HEAD,'proofClass':'projection-only','nativeAccepted':False,'checks':{}}
+              for lane,(pins,flags) in SPEC.items():
+                  folder=Path(root)/lane
+                  require(not folder.is_symlink(),'Evidence directory is a link')
+                  item=folder/'receipt.json'
+                  receipt_sha=digest(item,2<<20)
+                  record=json.loads(item.read_text(),object_pairs_hook=uniq)
+                  require(record.get('head')==HEAD,'Unexpected historical checkout')
+                  require(all(record.get(k)==v for k,v in pins.items()),'Historical source pin mismatch')
+                  require(all(record.get(k) is True for k in (*flags,'sourceRestored')),'Causal or restoration flag absent')
+                  require(type(record.get('restoredFullPassed')) is int and record['restoredFullPassed']==1717,'Unexpected restored count')
+                  raw=record.get('rawFiles')
+                  require(isinstance(raw,dict) and EXPECTED<=raw.keys() and len(raw)<=24,'Raw identity roster incomplete')
+                  for k,h in raw.items():
+                      require(re.fullmatch(r'[A-Za-z0-9-]+[.](trx|log)',k) is not None and isinstance(h,str) and re.fullmatch(r'[0-9a-f]{64}',h) is not None,'Invalid raw identity or filename')
+                      require(digest(folder/k,64<<20)==h,'Raw identity mismatch')
+                  result['checks'][lane]={'pinnedBaseline':list(pins.values()),'restoredFullPassed':1717,'causalFlagsVerified':True,
+                      'rawCustodyItems':len(raw),'rawCustodyManifestSha256':hashlib.sha256(json.dumps(raw,sort_keys=True,separators=(',',':')).encode()).hexdigest(),'sourceReceiptSha256':receipt_sha}
+              return result
+          if __name__=='__main__':
+              print(json.dumps(project(Path(sys.argv[1])),indent=2))
+          PYCODE
+      - name: Preserve sanitized witness only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: historical-file-proof-${{ github.sha }}
+          path: historical-summary/receipt.json
+          if-no-files-found: error
+          retention-days: 7
