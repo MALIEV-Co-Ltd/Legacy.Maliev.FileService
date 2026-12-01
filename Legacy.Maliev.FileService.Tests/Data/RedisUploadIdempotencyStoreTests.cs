@@ -14,7 +14,9 @@ namespace Legacy.Maliev.FileService.Tests.Data;
 
 public sealed class RedisUploadIdempotencyStoreTests(ITestOutputHelper output) : IAsyncLifetime
 {
-    private readonly IContainer container = new ContainerBuilder("redis:8-alpine").WithPortBinding(6379, true).WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(6379)).Build();
+    private readonly IContainer container = new ContainerBuilder("redis:8-alpine")
+        .WithCommand("redis-server", "--slowlog-log-slower-than", "0", "--slowlog-max-len", "256")
+        .WithPortBinding(6379, true).WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(6379)).Build();
     private IConnectionMultiplexer? connection;
     public async Task InitializeAsync() { await container.StartAsync(); connection = await ConnectionMultiplexer.ConnectAsync($"{container.Hostname}:{container.GetMappedPublicPort(6379)},abortConnect=false"); }
     public async Task DisposeAsync() { if (connection is not null) { await connection.CloseAsync(); connection.Dispose(); } await container.DisposeAsync(); }
@@ -186,6 +188,7 @@ public sealed class RedisUploadIdempotencyStoreTests(ITestOutputHelper output) :
 
     private async Task<UploadAcquireResult> AcquireFirstWithDiagnosticsAsync(RedisUploadIdempotencyStore store)
     {
+        var serverClockAnchor = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var profile = new ProfilingSession(null);
         var profileLifetime = new FirstAcquisitionProfile(profile);
         var clock = Stopwatch.StartNew();
@@ -239,8 +242,42 @@ public sealed class RedisUploadIdempotencyStoreTests(ITestOutputHelper output) :
                     commands,
                 }));
             }, diagnosticFailures);
+            if (primaryFailure is not null)
+                await ReadFailedAcquireServerTraceAsync(serverClockAnchor);
             CompleteDiagnostics(primaryFailure, diagnosticFailures);
         }
+    }
+
+    private async Task ReadFailedAcquireServerTraceAsync(long notBefore)
+    {
+        RedisSlowlogReadback.Sample[]? server = null;
+        string? readbackError = null;
+        try
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var result = await container.ExecAsync(
+                ["redis-cli", "--json", "SLOWLOG", "GET", "128"], deadline.Token);
+            if (result.ExitCode != 0)
+                readbackError = "RedisCliNonZeroExit";
+            else
+                server = RedisSlowlogReadback.Parse(result.Stdout, notBefore);
+        }
+        catch (Exception failure)
+        {
+            readbackError = failure.GetType().Name;
+        }
+
+        // Log command names and timing only. Never mask the original test failure.
+        try
+        {
+            output.WriteLine(JsonSerializer.Serialize(new
+            {
+                diagnostic = "first-acquire-same-instance",
+                server,
+                readbackError,
+            }));
+        }
+        catch { }
     }
 
     internal sealed class FirstAcquisitionProfile(ProfilingSession session)
