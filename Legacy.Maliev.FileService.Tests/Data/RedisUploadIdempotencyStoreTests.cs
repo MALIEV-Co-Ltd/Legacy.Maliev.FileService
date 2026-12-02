@@ -18,7 +18,15 @@ public sealed class RedisUploadIdempotencyStoreTests(ITestOutputHelper output) :
         .WithCommand("redis-server", "--slowlog-log-slower-than", "0", "--slowlog-max-len", "256")
         .WithPortBinding(6379, true).WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(6379)).Build();
     private IConnectionMultiplexer? connection;
-    public async Task InitializeAsync() { await container.StartAsync(); connection = await ConnectionMultiplexer.ConnectAsync($"{container.Hostname}:{container.GetMappedPublicPort(6379)},abortConnect=false"); }
+    public async Task InitializeAsync()
+    {
+        await container.StartAsync();
+        connection = await ConnectionMultiplexer.ConnectAsync(
+            $"{container.Hostname}:{container.GetMappedPublicPort(6379)},abortConnect=false");
+        // TCP readiness is not a completed Redis command on this multiplexer.
+        // The independent transport fixture still tests the unprimed connection.
+        await connection.GetDatabase().PingAsync();
+    }
     public async Task DisposeAsync() { if (connection is not null) { await connection.CloseAsync(); connection.Dispose(); } await container.DisposeAsync(); }
 
     [Fact]
