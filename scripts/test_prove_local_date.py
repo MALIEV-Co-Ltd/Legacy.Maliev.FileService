@@ -5,6 +5,37 @@ from prove_local_date import *
 from prove_local_date import verify_full as verify_validation_full
 from prove_local_date import verify_signing_focus as verify_current_signing_focus
 
+import io
+import subprocess
+from zipfile import ZipFile
+
+_CANDIDATE_ROOT = Path(__file__).resolve().parents[1]
+
+
+def setUpModule():
+    # Unit controls still see the exact historical fixture revision. Do not copy
+    # historical bytes into the candidate or use their receipts in the native run.
+    if not (_CANDIDATE_ROOT / ".git").exists():
+        return
+    old_root = Path.cwd()
+    commit = HISTORICAL_FIXTURE_COMMIT
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(_CANDIDATE_ROOT), *args], timeout=90)
+    try:
+        git("cat-file", "-e", commit + "^{commit}")
+    except subprocess.CalledProcessError:
+        git("fetch", "--no-tags", "--depth=1",
+            "https://github.com/MALIEV-Co-Ltd/Legacy.Maliev.FileService.git", commit)
+    if git("rev-parse", commit + "^{commit}").decode().strip() != commit:
+        raise ValueError("Wrong historical fixture commit")
+    archive = git("archive", "--format=zip", commit)
+    tmp = tempfile.TemporaryDirectory(prefix="file-historical-fixtures-")
+    unittest.addModuleCleanup(tmp.cleanup)
+    with ZipFile(io.BytesIO(archive)) as files:
+        files.extractall(tmp.name)
+    unittest.addModuleCleanup(os.chdir, old_root)
+    os.chdir(tmp.name)
+
 
 verify_health_full = verify_validation_full
 
@@ -45,6 +76,37 @@ verify_candidate_full = verify_current_full
 
 def verify_current_full(*args, **kwargs):
     return verify_candidate_full(*args, include_null_signing=False, **kwargs)
+
+
+class NativeFixtureRevisionTests(unittest.TestCase):
+    def test_only_exact_native_sources_admit_the_six_new_executions(self):
+        import prove_local_date as proof
+        repo = Path(__file__).resolve().parents[1]
+        proof.require_native_fixtures(repo)
+        self.assertEqual(6, sum(proof.native_additions().values()))
+        self.assertEqual(2, sum(n for k, n in proof.native_additions().items()
+                                if k[0] == proof.REDIS_REAL_CLASS))
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            for relative in proof.NATIVE_TEST_SOURCE_SHA256:
+                p = root / relative
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes((repo / relative).read_bytes())
+            proof.require_native_fixtures(root)
+            for relative in proof.NATIVE_TEST_SOURCE_SHA256:
+                p = root / relative
+                original = p.read_bytes()
+                p.write_bytes(original + b"\n")
+                with self.assertRaisesRegex(ValueError, "Native fixture source changed"):
+                    proof.require_native_fixtures(root)
+                p.write_bytes(original)
+
+    def test_requires_a_native_full_suite_artifact(self):
+        import prove_local_date as proof
+        for wrong in ("candidate_net10.0.trx", "candidate.trx", "net11.0.trx.zip"):
+            with self.assertRaisesRegex(ValueError, "Expected native .NET 11 TRX"):
+                proof.require_native_trx(Path(wrong))
+        proof.require_native_trx(Path("candidate_net11.0.trx"))
 
 
 class ReviewedNullSigningSuccessorTests(unittest.TestCase):
