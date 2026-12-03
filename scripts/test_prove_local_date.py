@@ -5,6 +5,37 @@ from prove_local_date import *
 from prove_local_date import verify_full as verify_validation_full
 from prove_local_date import verify_signing_focus as verify_current_signing_focus
 
+import io
+import subprocess
+from zipfile import ZipFile
+
+_CANDIDATE_ROOT = Path(__file__).resolve().parents[1]
+
+
+def setUpModule():
+    # Unit controls still see the exact historical fixture revision. Do not copy
+    # historical bytes into the candidate or use their receipts in the native run.
+    if not (_CANDIDATE_ROOT / ".git").exists():
+        return
+    old_root = Path.cwd()
+    commit = HISTORICAL_FIXTURE_COMMIT
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(_CANDIDATE_ROOT), *args], timeout=90)
+    try:
+        git("cat-file", "-e", commit + "^{commit}")
+    except subprocess.CalledProcessError:
+        git("fetch", "--no-tags", "--depth=1",
+            "https://github.com/MALIEV-Co-Ltd/Legacy.Maliev.FileService.git", commit)
+    if git("rev-parse", commit + "^{commit}").decode().strip() != commit:
+        raise ValueError("Wrong historical fixture commit")
+    archive = git("archive", "--format=zip", commit)
+    tmp = tempfile.TemporaryDirectory(prefix="file-historical-fixtures-")
+    unittest.addModuleCleanup(tmp.cleanup)
+    with ZipFile(io.BytesIO(archive)) as files:
+        files.extractall(tmp.name)
+    unittest.addModuleCleanup(os.chdir, old_root)
+    os.chdir(tmp.name)
+
 
 verify_health_full = verify_validation_full
 
@@ -45,6 +76,52 @@ verify_candidate_full = verify_current_full
 
 def verify_current_full(*args, **kwargs):
     return verify_candidate_full(*args, include_null_signing=False, **kwargs)
+
+
+class NativeFixtureRevisionTests(unittest.TestCase):
+    def test_only_exact_native_sources_admit_the_seven_new_executions(self):
+        import prove_local_date as proof
+        repo = Path(__file__).resolve().parents[1]
+        proof.require_native_fixtures(repo)
+        self.assertEqual(7, sum(proof.native_additions().values()))
+        method = "PendingMissingLease_FailsClosedWhenGuardedWritesKeepLosingTheRace"
+        cls = "Legacy.Maliev.FileService.Tests.Data.RedisUploadAcquisitionOutcomeTests"
+        self.assertEqual(1, proof.native_additions()[(cls, method, cls + "." + method)])
+        self.assertEqual(2, sum(n for k, n in proof.native_additions().items()
+                                if k[0] == proof.REDIS_REAL_CLASS))
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            for relative in proof.NATIVE_TEST_SOURCE_SHA256:
+                p = root / relative
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes((repo / relative).read_bytes())
+            proof.require_native_fixtures(root)
+            for relative in proof.NATIVE_TEST_SOURCE_SHA256:
+                p = root / relative
+                original = p.read_bytes()
+                p.write_bytes(original + b"\n")
+                with self.assertRaisesRegex(ValueError, "Native fixture source changed"):
+                    proof.require_native_fixtures(root)
+                p.write_bytes(original)
+
+    def test_redis_sources_keep_the_frozen_seven_and_admit_the_exact_native_fact_separately(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        historical_root = Path.cwd()
+        historical = reviewed_redis_additions(source_root=historical_root)
+        self.assertEqual(7, sum(historical.values()))
+        with chdir(_CANDIDATE_ROOT), patch("prove_local_date._NATIVE_FIXTURES", True):
+            self.assertEqual(historical, reviewed_redis_additions())
+            self.assertEqual(historical, reviewed_redis_additions(source_root=historical_root))
+            with self.assertRaisesRegex(ValueError, "Reviewed Redis source changed"):
+                reviewed_redis_additions(source_root=_CANDIDATE_ROOT)
+
+    def test_requires_a_native_full_suite_artifact(self):
+        import prove_local_date as proof
+        for wrong in ("candidate_net10.0.trx", "candidate.trx", "net11.0.trx.zip"):
+            with self.assertRaisesRegex(ValueError, "Expected native .NET 11 TRX"):
+                proof.require_native_trx(Path(wrong))
+        proof.require_native_trx(Path("candidate_net11.0.trx"))
 
 
 class ReviewedNullSigningSuccessorTests(unittest.TestCase):
@@ -879,7 +956,7 @@ class DeleteCausalProofTests(unittest.TestCase):
                 message=("Moq.MockException ExistsAsync normalized coordinate" if unit else delete_http_failure_message(method)) if failed else "",
                 stack=(cls + "." + ("AssertRejectedAsync" if "Control" in method else
                        "AssertFailureAsync" if method in {"Delete_MissingMetadata_PreservesMetadata", "Delete_ProviderFailure_PreservesMetadata"}
-                       else "AssertLiteralAsync") if unit else cls + ".AssertDeleteAsync(Boolean literalExists, Boolean decoyExists) in /source/LegacyLiteralDeleteHttpBoundaryTests.cs:line "
+                       else "AssertLiteralAsync") if unit else "   at " + cls + ".AssertDeleteAsync(Boolean literalExists, Boolean decoyExists) in /source/LegacyLiteralDeleteHttpBoundaryTests.cs:line "
                        + ("52" if method == "LiteralAndDecoy_DeletesLiteralAndRetainsDecoy" else "51")) if failed else ""))
         return rows
 
@@ -904,6 +981,35 @@ class DeleteCausalProofTests(unittest.TestCase):
             rows = self.rows(baseline)
             self.assertEqual(rows, verify_delete_focus_rows(rows, baseline))
             self.assertEqual(13 if baseline else 0, sum(row["outcome"] == "Failed" for row in rows))
+
+    def test_native_assertion_stages_require_authentic_stack_frame(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        import prove_local_date as proof
+
+        def native_rows():
+            witnesses = self.rows(True)
+            for row in witnesses:
+                if row["method"] in DELETE_HTTP_FAILURES:
+                    frame, historical_line = row["stack"].rsplit(" ", 1)
+                    row["stack"] = f"{frame} {int(historical_line) + 4}"
+            return witnesses
+
+        with patch.object(proof, "_NATIVE_FIXTURES", True), chdir(_CANDIDATE_ROOT):
+            rows = native_rows()
+            self.assertEqual(rows, verify_delete_focus_rows(rows, True))
+            for wrong in (
+                lambda frame: frame.replace("at ", "", 1),
+                lambda frame: frame.replace("AssertDeleteAsync", "AssertDifferentAsync", 1),
+                lambda frame: frame.replace("LegacyLiteralDeleteHttpBoundaryTests.cs", "WrongFile.cs", 1),
+                lambda frame: frame.rsplit(" ", 1)[0] + " 51",
+                lambda frame: frame.rsplit(" ", 1)[0] + " 560",
+            ):
+                rows = native_rows()
+                row = next(row for row in rows if row["method"] == "LiteralOnly_DeletesExactObjectAndMetadata")
+                row["stack"] = wrong(row["stack"])
+                with self.assertRaisesRegex(ValueError, "wrong assertion stage"):
+                    verify_delete_focus_rows(rows, True)
 
     def test_infrastructure_failure_cannot_replace_expected_coordinate_failure(self):
         for kind in ("database", "auth", "admission", "timeout", "unrelated-mock"):

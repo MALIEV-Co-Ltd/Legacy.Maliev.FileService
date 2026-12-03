@@ -30,6 +30,53 @@ NONPASSING_COUNTERS = {"error", "timeout", "aborted", "inconclusive", "passedBut
                       "notRunnable", "notExecuted", "disconnected", "warning", "completed", "inProgress", "pending"}
 
 
+# Keep the historical inventory immutable. Only the .NET 11 hosted lane opts
+# in to the separately reviewed fixture bytes and seven additional executions.
+_NATIVE_FIXTURES = False
+HISTORICAL_FIXTURE_COMMIT = "8d75362ab65770539340310db2026832056d45bd"
+NATIVE_TEST_SOURCE_SHA256 = {
+    "Legacy.Maliev.FileService.Tests/Data/RedisUploadAcquisitionOutcomeTests.cs":
+        "238dffefa612d3ccedd66059a3cba7414f4872d7faa96467b087f7cbdff8417f",
+    "Legacy.Maliev.FileService.Tests/Integration/LegacyLiteralDeleteHttpBoundaryTests.cs":
+        "bdbb0567f52d8b49ed485224db25d03ad0a89ce275cb35127c3e24c8dab02d84",
+    "Legacy.Maliev.FileService.Tests/Data/RedisUploadIdempotencyStoreTests.cs":
+        "d4ea62480643be01189faa8b9e8c2886a027a22ef5f9166f07fe6a24032bf633",
+    "Legacy.Maliev.FileService.Tests/Data/RedisUploadIdempotencyTransportDiagnosticsTests.cs":
+        "7215e1a9552d60957cbd879e70c75c6ebb83e3e250a083b574332d0bbba24f86",
+}
+REDIS_MODEL_CLASS = "Legacy.Maliev.FileService.Tests.Data.RedisUploadAcquisitionOutcomeTests"
+NATIVE_REDIS_MODEL_METHOD = "PendingMissingLease_FailsClosedWhenGuardedWritesKeepLosingTheRace"
+NATIVE_REDIS_DIAGNOSTICS = "Legacy.Maliev.FileService.Tests.Data.RedisUploadIdempotencyTransportDiagnosticsTests"
+
+
+def native_additions():
+    def identity(cls, method, case=""):
+        return cls, method, cls + "." + method + case
+    identities = [
+        identity(REDIS_REAL_CLASS, "ExpiryTransition_RechecksLeaseAndSnapshotAtomically"),
+        identity(REDIS_REAL_CLASS, "Acquire_AfterLeaseReadCannotDowngradeAReappearingOwner"),
+        identity(REDIS_MODEL_CLASS, NATIVE_REDIS_MODEL_METHOD),
+    ]
+    identities.extend(identity(NATIVE_REDIS_DIAGNOSTICS, "FirstAcquire_ReportsBothSidesOfRedisConditionWait",
+                               '(scenario: "' + value + '")')
+                      for value in ("cold", "occupied", "ping", "ping-empty"))
+    return Counter(identities)
+
+
+def require_native_fixtures(root):
+    for path, reviewed in NATIVE_TEST_SOURCE_SHA256.items():
+        require(digest((root / path).read_bytes()) == reviewed, "Native fixture source changed: " + path)
+
+
+def require_native_trx(path):
+    require(path.name.endswith("_net11.0.trx"), "Expected native .NET 11 TRX")
+
+
+def reviewed_fixture_hash(relative, historical_hash, source_root):
+    return (NATIVE_TEST_SOURCE_SHA256.get(relative, historical_hash)
+            if _NATIVE_FIXTURES and source_root is None else historical_hash)
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -519,7 +566,8 @@ def reviewed_delete_additions(inventory_path=None, source_root=None):
     require(len(additions["sources"]) == 2 and {row["path"] for row in additions["sources"]} == expected_sources,
             "Unexpected literal delete source scope")
     for source in additions["sources"]:
-        require(digest((Path(source_root or ".") / source["path"]).read_bytes()) == source["sha256"],
+        require(digest((Path(source_root or ".") / source["path"]).read_bytes())
+                == reviewed_fixture_hash(source["path"], source["sha256"], source_root),
                 "Reviewed literal delete test source changed")
     identities = Counter()
     for row in additions["rows"]:
@@ -660,14 +708,20 @@ def reviewed_redis_additions(inventory_path=None, source_root=None):
     require(len(additions["sources"]) == 2 and {row["path"] for row in additions["sources"]} == expected_sources,
             "Unexpected Redis source scope")
     for row in additions["sources"]:
-        require(digest((Path(source_root or ".") / row["path"]).read_bytes()) == row["sha256"],
+        require(digest((Path(source_root or ".") / row["path"]).read_bytes())
+                == reviewed_fixture_hash(row["path"], row["sha256"], source_root),
                 "Reviewed Redis source changed")
     content = (Path(source_root or ".") / model).read_text()
     methods = re.findall(r"public async Task (\w+)\(", content)
-    cls = "Legacy.Maliev.FileService.Tests.Data.RedisUploadAcquisitionOutcomeTests"
-    expected = Counter((cls, method, cls + "." + method) for method in methods)
+    native_model = _NATIVE_FIXTURES and source_root is None
+    extra = [NATIVE_REDIS_MODEL_METHOD] if native_model else []
+    require(methods.count(NATIVE_REDIS_MODEL_METHOD) == len(extra),
+            "Unexpected native Redis acquisition identity")
+    historical_methods = [method for method in methods if method not in extra]
+    expected = Counter((REDIS_MODEL_CLASS, method, REDIS_MODEL_CLASS + "." + method)
+                       for method in historical_methods)
     actual = Counter((row["class"], row["method"], row["testName"]) for row in additions["rows"])
-    require(len(methods) == 7 and content.count("[Fact]") == 7 and actual == expected
+    require(len(historical_methods) == 7 and content.count("[Fact]") == 7 + len(extra) and actual == expected
             and all(row["executions"] == 1 for row in additions["rows"]), "Unexpected Redis model identities")
     return actual
 
@@ -882,9 +936,14 @@ def verify_full(path, inventory, include_literal_delete=True, include_signed_dow
     console_additions = reviewed_private_console_additions() if size_additions and include_private_console else Counter()
     health_additions = reviewed_legacy_health_additions() if console_additions and include_legacy_health else Counter()
     expected_count = 1717 if health_additions else 1712 if console_additions else 1705 if size_additions else 1687 if prefix_additions else 1669 if validation_additions else 1666 if observation_additions else 1663 if null_additions else 1661 if sync_additions else 1655 if redis_additions else 1648 if move_additions else 1640 if signed_additions else 1637 if include_literal_delete else 1614
+    native = native_additions() if _NATIVE_FIXTURES else Counter()
+    if _NATIVE_FIXTURES:
+        require_native_fixtures(Path.cwd())
+        require(expected_count == 1717, "Native acceptance must retain the entire historical roster")
+        expected_count += sum(native.values())
     require(len(rows) == expected_count and all(r["outcome"] == "Passed" and not r["errorInfo"] for r in rows), "Full suite must pass exact reviewed roster")
     prior = Counter({(r["className"], r["method"], r["testName"]): r["executions"] for r in inventory["rows"]})
-    expected = prior + new_identities() + additions + reconcile_additions + startup_additions + literal_additions + signed_additions + move_additions + redis_additions + sync_additions + null_additions + observation_additions + validation_additions + prefix_additions + size_additions + console_additions + health_additions
+    expected = prior + new_identities() + additions + reconcile_additions + startup_additions + literal_additions + signed_additions + move_additions + redis_additions + sync_additions + null_additions + observation_additions + validation_additions + prefix_additions + size_additions + console_additions + health_additions + native
     require(sum(prior.values()) == 1567 and sum(expected.values()) == expected_count
             and Counter((r["class"], r["method"], r["name"]) for r in rows) == expected,
             "Full suite changed accepted1637 or reviewed signed download identities")
@@ -1016,6 +1075,12 @@ def delete_http_failure_message(method, coordinate_id="0123456789abcdef012345678
             + pointer + "↑ (pos 0)")
 
 
+def delete_http_assertion_frame(stack, test_class, stage):
+    frame = re.compile(rf"^[ \t]*at {re.escape(test_class)}\.AssertDeleteAsync"
+                       rf"\([^\r\n]*\) in [^\r\n]*LegacyLiteralDeleteHttpBoundaryTests\.cs:line {stage}[ \t]*$")
+    return any(frame.fullmatch(line) for line in stack.splitlines())
+
+
 def verify_delete_focus_rows(rows, baseline):
     expected = reviewed_delete_additions()
     require(len(rows) == 23 and Counter((r["class"], r["method"], r["name"]) for r in rows) == expected,
@@ -1039,8 +1104,11 @@ def verify_delete_focus_rows(rows, baseline):
                         "Delete baseline did not fail at exact metadata coordinate boundary")
             else:
                 stage = 52 if row["method"] == "LiteralAndDecoy_DeletesLiteralAndRetainsDecoy" else 51
-                require(row["class"] + ".AssertDeleteAsync" in row["stack"] and
-                        f"LegacyLiteralDeleteHttpBoundaryTests.cs:line {stage}" in row["stack"],
+                if _NATIVE_FIXTURES:
+                    # The separately hash-pinned native HTTP fixture adds four
+                    # setup lines; the assertion and its expected outcome are unchanged.
+                    stage += 4
+                require(delete_http_assertion_frame(row["stack"], row["class"], stage),
                         "Delete HTTP baseline failed at wrong assertion stage")
                 message = row["message"].replace("\r\n", "\n")
                 coordinate = re.search(r'Expected: string\[\]     \["  orders/([0-9a-f]{32})/', message)
@@ -1238,8 +1306,9 @@ def verify_redis_focus(path):
     rows = read_trx(path, strict_clean_run=True)
     original = Counter({(row["className"], row["method"], row["testName"]): row["executions"]
                         for row in prior_inventory()["rows"] if row["className"] == REDIS_REAL_CLASS})
-    expected = original + reviewed_redis_additions()
-    require(sum(original.values()) == 9 and len(rows) == 16
+    native = native_additions() if _NATIVE_FIXTURES else Counter()
+    expected = original + reviewed_redis_additions() + native
+    require(sum(original.values()) == 9 and len(rows) == 16 + sum(native.values())
             and Counter((row["class"], row["method"], row["name"]) for row in rows) == expected
             and all(row["outcome"] == "Passed" and not row["errorInfo"] for row in rows),
             "Redis focus must pass exact original nine plus seven model cases")
@@ -1251,13 +1320,18 @@ def prove_redis_focus(repo, output, run, tests, head):
     reviewed_redis_additions()
     sources = json.loads(Path(REDIS_MODEL_INVENTORY).read_text())["sources"]
     frozen = {row["path"]: (repo / row["path"]).read_bytes() for row in sources}
-    require(run("redis16", tests + ["--filter",
-                "FullyQualifiedName~RedisUploadIdempotencyStoreTests|FullyQualifiedName~RedisUploadAcquisitionOutcomeTests",
+    redis_filter = "FullyQualifiedName~RedisUploadIdempotencyStoreTests|FullyQualifiedName~RedisUploadAcquisitionOutcomeTests"
+    if _NATIVE_FIXTURES:
+        diagnostics = next(p for p in NATIVE_TEST_SOURCE_SHA256 if p.endswith("TransportDiagnosticsTests.cs"))
+        frozen[diagnostics] = (repo / diagnostics).read_bytes()
+        redis_filter += "|FullyQualifiedName~RedisUploadIdempotencyTransportDiagnosticsTests"
+    require(run("redis16", tests + ["--filter", redis_filter,
                 "--logger", "trx;LogFileName=redis16.trx", "--results-directory", str(output)],
                 120, output) == 0, "Redis diagnostic focus execution failed")
     rows = verify_redis_focus(output / "redis16.trx")
     require(all((repo / path).read_bytes() == data for path, data in frozen.items()), "Redis focused source changed")
-    receipt = {"head": head, "originalNinePlusSevenModelsPassed": len(rows),
+    receipt = {"head": head, "originalNinePlusSevenModelsPassed": 16,
+               "additionalNativePasses": len(rows) - 16,
                "immutableTests": {path: digest(data) for path, data in frozen.items()},
                "rawFiles": {path.name: digest(path.read_bytes()) for path in output.iterdir()
                             if path.suffix in {".trx", ".log"}}, "sourceUnchanged": True,
@@ -1266,9 +1340,12 @@ def prove_redis_focus(repo, output, run, tests, head):
 
 
 def main():
+    global _NATIVE_FIXTURES
     require(sys.platform == "linux" and os.environ.get("GITHUB_ACTIONS") == "true", "Hosted ordinary runner only; no local SDK custody")
     root = Path(sys.argv[1]).resolve()
     repo = Path.cwd()
+    require_native_fixtures(repo)
+    _NATIVE_FIXTURES = True
     require(root == repo / "runner-results", "Unexpected evidence root")
     output = root / "local-date-causal"
     output.mkdir(exist_ok=False)
@@ -1282,6 +1359,7 @@ def main():
     inventory = json.loads((repo / "docs/local-date-prior1567-inventory.json").read_text())
     original_full = [p for p in root.rglob("*.trx") if output not in p.parents]
     require(len(original_full) == 1, "Expected one original full-suite TRX")
+    require_native_trx(original_full[0])
     verify_full(original_full[0], inventory)
     commands = []
     dotnet, timeout = shutil.which("dotnet"), shutil.which("timeout")
