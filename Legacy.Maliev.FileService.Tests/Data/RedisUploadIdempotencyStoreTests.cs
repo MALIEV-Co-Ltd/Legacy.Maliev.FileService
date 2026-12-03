@@ -85,7 +85,10 @@ public sealed class RedisUploadIdempotencyStoreTests(ITestOutputHelper output) :
             await readObserved.Task.WaitAsync(TimeSpan.FromSeconds(10));
             await realDatabase.StringSetAsync(leaseKey, owner.ReservationId!, TimeSpan.FromMinutes(1));
             release.TrySetResult();
-            Assert.Equal(UploadAcquireState.Unknown, (await retry.WaitAsync(TimeSpan.FromSeconds(10))).State);
+            var competing = await retry.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(UploadAcquireState.InProgress, competing.State);
+            Assert.Null(competing.ReservationId);
+            Assert.Equal("orders/42", competing.EffectivePath);
             Assert.Equal(original, await realDatabase.StringGetAsync(checkpointKey));
             Assert.True(await ownerStore.RenewAsync(identity, owner.ReservationId!, default));
         }

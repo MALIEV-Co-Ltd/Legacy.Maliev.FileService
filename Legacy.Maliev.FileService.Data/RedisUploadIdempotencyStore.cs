@@ -24,24 +24,31 @@ public sealed class RedisUploadIdempotencyStore(IConnectionMultiplexer? redis = 
         _ = create.StringSetAsync(key, pending, Retention); _ = create.StringSetAsync(leaseKey, reservation, LeaseLifetime);
         if (await create.ExecuteAsync().WaitAsync(cancellationToken))
             return new(UploadAcquireState.Acquired, reservation, EffectivePath: effectivePath);
-        var current = await database.StringGetAsync(key).WaitAsync(cancellationToken);
-        if (!current.HasValue) throw new InvalidOperationException("Upload checkpoint changed during acquisition.");
-        var envelope = Deserialize(current!);
-        if (!string.Equals(envelope.Fingerprint, fingerprint, StringComparison.Ordinal)) return new(UploadAcquireState.Conflict);
-        if (envelope.State == "pending")
+        // A refused expiry transition is not authority to reconcile. Give
+        // the current owner/checkpoint a bounded re-read before responding.
+        for (var attempt = 0; attempt < 2; attempt++)
         {
-            var lease = await database.StringGetAsync(leaseKey).WaitAsync(cancellationToken);
-            if (lease == envelope.ReservationId) return new(UploadAcquireState.InProgress, EffectivePath: envelope.EffectivePath);
-            var unknown = Serialize(envelope with { State = "unknown" });
-            _ = await ReplaceExpiredAsync(database, key, leaseKey, current!, unknown, envelope.ReservationId, cancellationToken);
-            return new(UploadAcquireState.Unknown, envelope.ReservationId, envelope.Response, envelope.EffectivePath);
+            var current = await database.StringGetAsync(key).WaitAsync(cancellationToken);
+            if (!current.HasValue) throw new InvalidOperationException("Upload checkpoint changed during acquisition.");
+            var envelope = Deserialize(current!);
+            if (!string.Equals(envelope.Fingerprint, fingerprint, StringComparison.Ordinal)) return new(UploadAcquireState.Conflict);
+            if (envelope.State == "pending")
+            {
+                var lease = await database.StringGetAsync(leaseKey).WaitAsync(cancellationToken);
+                if (lease == envelope.ReservationId) return new(UploadAcquireState.InProgress, EffectivePath: envelope.EffectivePath);
+                var unknown = Serialize(envelope with { State = "unknown" });
+                if (await ReplaceExpiredAsync(database, key, leaseKey, current!, unknown, envelope.ReservationId, cancellationToken))
+                    return new(UploadAcquireState.Unknown, envelope.ReservationId, envelope.Response, envelope.EffectivePath);
+                continue;
+            }
+            return envelope.State switch
+            {
+                "completed" when envelope.Response is not null => new(UploadAcquireState.Replay, Response: envelope.Response, EffectivePath: envelope.EffectivePath),
+                "unknown" => new(UploadAcquireState.Unknown, envelope.ReservationId, envelope.Response, envelope.EffectivePath),
+                _ => throw new InvalidOperationException("Upload checkpoint state is invalid."),
+            };
         }
-        return envelope.State switch
-        {
-            "completed" when envelope.Response is not null => new(UploadAcquireState.Replay, Response: envelope.Response, EffectivePath: envelope.EffectivePath),
-            "unknown" => new(UploadAcquireState.Unknown, envelope.ReservationId, envelope.Response, envelope.EffectivePath),
-            _ => new(UploadAcquireState.Unknown, envelope.ReservationId, envelope.Response, envelope.EffectivePath),
-        };
+        throw new InvalidOperationException("Upload checkpoint changed during acquisition.");
     }
 
     /// <inheritdoc />

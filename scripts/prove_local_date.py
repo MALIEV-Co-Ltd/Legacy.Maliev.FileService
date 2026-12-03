@@ -1065,6 +1065,12 @@ def delete_http_failure_message(method, coordinate_id="0123456789abcdef012345678
             + pointer + "↑ (pos 0)")
 
 
+def delete_http_assertion_frame(stack, test_class, stage):
+    frame = re.compile(rf"^[ \t]*at {re.escape(test_class)}\.AssertDeleteAsync"
+                       rf"\([^\r\n]*\) in [^\r\n]*LegacyLiteralDeleteHttpBoundaryTests\.cs:line {stage}[ \t]*$")
+    return any(frame.fullmatch(line) for line in stack.splitlines())
+
+
 def verify_delete_focus_rows(rows, baseline):
     expected = reviewed_delete_additions()
     require(len(rows) == 23 and Counter((r["class"], r["method"], r["name"]) for r in rows) == expected,
@@ -1092,8 +1098,7 @@ def verify_delete_focus_rows(rows, baseline):
                     # The separately hash-pinned native HTTP fixture adds four
                     # setup lines; the assertion and its expected outcome are unchanged.
                     stage += 4
-                require(row["class"] + ".AssertDeleteAsync" in row["stack"] and
-                        re.search(rf"LegacyLiteralDeleteHttpBoundaryTests\.cs:line {stage}(?!\d)", row["stack"]),
+                require(delete_http_assertion_frame(row["stack"], row["class"], stage),
                         "Delete HTTP baseline failed at wrong assertion stage")
                 message = row["message"].replace("\r\n", "\n")
                 coordinate = re.search(r'Expected: string\[\]     \["  orders/([0-9a-f]{32})/', message)
