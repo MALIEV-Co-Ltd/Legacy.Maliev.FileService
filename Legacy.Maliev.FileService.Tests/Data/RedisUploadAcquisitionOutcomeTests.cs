@@ -79,6 +79,10 @@ public sealed class RedisUploadAcquisitionOutcomeTests
     public async Task PendingMissingLease_BecomesUnknownWithoutGrantingNewOwnership()
     {
         var model = new Model(Envelope("payload", "pending"));
+        // Initial create is refused, but the guarded expiry write succeeds.
+        model.Transaction.SetupSequence(t => t.ExecuteAsync(CommandFlags.None))
+            .ReturnsAsync(false)
+            .ReturnsAsync(true);
 
         var result = await model.Store.AcquireAsync("MODEL", "payload", "ignored", default);
 
@@ -86,6 +90,18 @@ public sealed class RedisUploadAcquisitionOutcomeTests
         Assert.Equal("owner", result.ReservationId);
         Assert.Equal("orders/original", result.EffectivePath);
         model.Database.Verify(d => d.CreateTransaction(null), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task PendingMissingLease_FailsClosedWhenGuardedWritesKeepLosingTheRace()
+    {
+        var model = new Model(Envelope("payload", "pending"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => model.Store.AcquireAsync("MODEL", "payload", "ignored", default));
+
+        model.Database.Verify(d => d.CreateTransaction(null), Times.Exactly(3));
+        model.Database.Verify(d => d.StringGetAsync(Lease, CommandFlags.None), Times.Exactly(2));
     }
 
     [Fact]
