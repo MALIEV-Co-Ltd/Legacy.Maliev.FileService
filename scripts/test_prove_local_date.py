@@ -79,11 +79,14 @@ def verify_current_full(*args, **kwargs):
 
 
 class NativeFixtureRevisionTests(unittest.TestCase):
-    def test_only_exact_native_sources_admit_the_six_new_executions(self):
+    def test_only_exact_native_sources_admit_the_seven_new_executions(self):
         import prove_local_date as proof
         repo = Path(__file__).resolve().parents[1]
         proof.require_native_fixtures(repo)
-        self.assertEqual(6, sum(proof.native_additions().values()))
+        self.assertEqual(7, sum(proof.native_additions().values()))
+        method = "PendingMissingLease_FailsClosedWhenGuardedWritesKeepLosingTheRace"
+        cls = "Legacy.Maliev.FileService.Tests.Data.RedisUploadAcquisitionOutcomeTests"
+        self.assertEqual(1, proof.native_additions()[(cls, method, cls + "." + method)])
         self.assertEqual(2, sum(n for k, n in proof.native_additions().items()
                                 if k[0] == proof.REDIS_REAL_CLASS))
         with tempfile.TemporaryDirectory() as scratch:
@@ -100,6 +103,18 @@ class NativeFixtureRevisionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Native fixture source changed"):
                     proof.require_native_fixtures(root)
                 p.write_bytes(original)
+
+    def test_redis_sources_keep_the_frozen_seven_and_admit_the_exact_native_fact_separately(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        historical_root = Path.cwd()
+        historical = reviewed_redis_additions(source_root=historical_root)
+        self.assertEqual(7, sum(historical.values()))
+        with chdir(_CANDIDATE_ROOT), patch("prove_local_date._NATIVE_FIXTURES", True):
+            self.assertEqual(historical, reviewed_redis_additions())
+            self.assertEqual(historical, reviewed_redis_additions(source_root=historical_root))
+            with self.assertRaisesRegex(ValueError, "Reviewed Redis source changed"):
+                reviewed_redis_additions(source_root=_CANDIDATE_ROOT)
 
     def test_requires_a_native_full_suite_artifact(self):
         import prove_local_date as proof

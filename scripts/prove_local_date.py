@@ -31,10 +31,12 @@ NONPASSING_COUNTERS = {"error", "timeout", "aborted", "inconclusive", "passedBut
 
 
 # Keep the historical inventory immutable. Only the .NET 11 hosted lane opts
-# in to the separately reviewed fixture bytes and six additional executions.
+# in to the separately reviewed fixture bytes and seven additional executions.
 _NATIVE_FIXTURES = False
 HISTORICAL_FIXTURE_COMMIT = "8d75362ab65770539340310db2026832056d45bd"
 NATIVE_TEST_SOURCE_SHA256 = {
+    "Legacy.Maliev.FileService.Tests/Data/RedisUploadAcquisitionOutcomeTests.cs":
+        "238dffefa612d3ccedd66059a3cba7414f4872d7faa96467b087f7cbdff8417f",
     "Legacy.Maliev.FileService.Tests/Integration/LegacyLiteralDeleteHttpBoundaryTests.cs":
         "bdbb0567f52d8b49ed485224db25d03ad0a89ce275cb35127c3e24c8dab02d84",
     "Legacy.Maliev.FileService.Tests/Data/RedisUploadIdempotencyStoreTests.cs":
@@ -42,6 +44,8 @@ NATIVE_TEST_SOURCE_SHA256 = {
     "Legacy.Maliev.FileService.Tests/Data/RedisUploadIdempotencyTransportDiagnosticsTests.cs":
         "7215e1a9552d60957cbd879e70c75c6ebb83e3e250a083b574332d0bbba24f86",
 }
+REDIS_MODEL_CLASS = "Legacy.Maliev.FileService.Tests.Data.RedisUploadAcquisitionOutcomeTests"
+NATIVE_REDIS_MODEL_METHOD = "PendingMissingLease_FailsClosedWhenGuardedWritesKeepLosingTheRace"
 NATIVE_REDIS_DIAGNOSTICS = "Legacy.Maliev.FileService.Tests.Data.RedisUploadIdempotencyTransportDiagnosticsTests"
 
 
@@ -51,6 +55,7 @@ def native_additions():
     identities = [
         identity(REDIS_REAL_CLASS, "ExpiryTransition_RechecksLeaseAndSnapshotAtomically"),
         identity(REDIS_REAL_CLASS, "Acquire_AfterLeaseReadCannotDowngradeAReappearingOwner"),
+        identity(REDIS_MODEL_CLASS, NATIVE_REDIS_MODEL_METHOD),
     ]
     identities.extend(identity(NATIVE_REDIS_DIAGNOSTICS, "FirstAcquire_ReportsBothSidesOfRedisConditionWait",
                                '(scenario: "' + value + '")')
@@ -708,10 +713,15 @@ def reviewed_redis_additions(inventory_path=None, source_root=None):
                 "Reviewed Redis source changed")
     content = (Path(source_root or ".") / model).read_text()
     methods = re.findall(r"public async Task (\w+)\(", content)
-    cls = "Legacy.Maliev.FileService.Tests.Data.RedisUploadAcquisitionOutcomeTests"
-    expected = Counter((cls, method, cls + "." + method) for method in methods)
+    native_model = _NATIVE_FIXTURES and source_root is None
+    extra = [NATIVE_REDIS_MODEL_METHOD] if native_model else []
+    require(methods.count(NATIVE_REDIS_MODEL_METHOD) == len(extra),
+            "Unexpected native Redis acquisition identity")
+    historical_methods = [method for method in methods if method not in extra]
+    expected = Counter((REDIS_MODEL_CLASS, method, REDIS_MODEL_CLASS + "." + method)
+                       for method in historical_methods)
     actual = Counter((row["class"], row["method"], row["testName"]) for row in additions["rows"])
-    require(len(methods) == 7 and content.count("[Fact]") == 7 and actual == expected
+    require(len(historical_methods) == 7 and content.count("[Fact]") == 7 + len(extra) and actual == expected
             and all(row["executions"] == 1 for row in additions["rows"]), "Unexpected Redis model identities")
     return actual
 
