@@ -941,7 +941,7 @@ class DeleteCausalProofTests(unittest.TestCase):
                 message=("Moq.MockException ExistsAsync normalized coordinate" if unit else delete_http_failure_message(method)) if failed else "",
                 stack=(cls + "." + ("AssertRejectedAsync" if "Control" in method else
                        "AssertFailureAsync" if method in {"Delete_MissingMetadata_PreservesMetadata", "Delete_ProviderFailure_PreservesMetadata"}
-                       else "AssertLiteralAsync") if unit else cls + ".AssertDeleteAsync(Boolean literalExists, Boolean decoyExists) in /source/LegacyLiteralDeleteHttpBoundaryTests.cs:line "
+                       else "AssertLiteralAsync") if unit else "   at " + cls + ".AssertDeleteAsync(Boolean literalExists, Boolean decoyExists) in /source/LegacyLiteralDeleteHttpBoundaryTests.cs:line "
                        + ("52" if method == "LiteralAndDecoy_DeletesLiteralAndRetainsDecoy" else "51")) if failed else ""))
         return rows
 
@@ -966,6 +966,35 @@ class DeleteCausalProofTests(unittest.TestCase):
             rows = self.rows(baseline)
             self.assertEqual(rows, verify_delete_focus_rows(rows, baseline))
             self.assertEqual(13 if baseline else 0, sum(row["outcome"] == "Failed" for row in rows))
+
+    def test_native_assertion_stages_require_authentic_stack_frame(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        import prove_local_date as proof
+
+        def native_rows():
+            witnesses = self.rows(True)
+            for row in witnesses:
+                if row["method"] in DELETE_HTTP_FAILURES:
+                    frame, historical_line = row["stack"].rsplit(" ", 1)
+                    row["stack"] = f"{frame} {int(historical_line) + 4}"
+            return witnesses
+
+        with patch.object(proof, "_NATIVE_FIXTURES", True), chdir(_CANDIDATE_ROOT):
+            rows = native_rows()
+            self.assertEqual(rows, verify_delete_focus_rows(rows, True))
+            for wrong in (
+                lambda frame: frame.replace("at ", "", 1),
+                lambda frame: frame.replace("AssertDeleteAsync", "AssertDifferentAsync", 1),
+                lambda frame: frame.replace("LegacyLiteralDeleteHttpBoundaryTests.cs", "WrongFile.cs", 1),
+                lambda frame: frame.rsplit(" ", 1)[0] + " 51",
+                lambda frame: frame.rsplit(" ", 1)[0] + " 560",
+            ):
+                rows = native_rows()
+                row = next(row for row in rows if row["method"] == "LiteralOnly_DeletesExactObjectAndMetadata")
+                row["stack"] = wrong(row["stack"])
+                with self.assertRaisesRegex(ValueError, "wrong assertion stage"):
+                    verify_delete_focus_rows(rows, True)
 
     def test_infrastructure_failure_cannot_replace_expected_coordinate_failure(self):
         for kind in ("database", "auth", "admission", "timeout", "unrelated-mock"):
