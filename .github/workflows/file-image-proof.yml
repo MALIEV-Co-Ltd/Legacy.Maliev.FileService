@@ -1,0 +1,83 @@
+name: Isolated File image validation for issue 156
+
+on:
+  push:
+    branches: [codex/file-image-proof-156]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isolated-file-image-proof-156
+  cancel-in-progress: false
+
+jobs:
+  file-image-proof:
+    if: >-
+      github.repository == 'MALIEV-Co-Ltd/Legacy.Maliev.FileService' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/file-image-proof-156' &&
+      vars.LEGACY_DEPLOY_ENABLED != 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Read the controller and its exact source parent
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: controller
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Read the pinned rootless lifecycle helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: MALIEV-Co-Ltd/Legacy.Maliev.Intranet
+          ref: 78090596e160d7dcab77feffaede4e183afdda55
+          path: custody
+          sparse-checkout: scripts/verify-intranet-build-context.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Read reviewed Defaults sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: MALIEV-Co-Ltd/Legacy.Maliev.ServiceDefaults
+          ref: abfd1a32cd6b4e96cd7657eb662d90f0d3dd9de0
+          path: defaults
+          persist-credentials: false
+      - name: Read reviewed Contracts sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: MALIEV-Co-Ltd/Legacy.Maliev.CompatibilityContracts
+          ref: fe17b8cea8ace3eef5434f8b29c9038f5c975613
+          path: contracts
+          persist-credentials: false
+      - name: Verify file and image evidence controls offline
+        run: python3 -I -B controller/scripts/test_verify_file_image.py
+      - name: Build and inspect the exact File image without starting it
+        timeout-minutes: 21
+        run: exec python3 -I -B controller/scripts/verify-file-image.py
+      - name: Independently recheck cleanup after success, failure or cancellation
+        if: always()
+        timeout-minutes: 3
+        run: exec python3 -I -B controller/scripts/verify-file-image.py --recover
+      - name: Retain only the source receipts and bounded ownership journal
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: file-image-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/file-image-proof/receipt.json
+            ${{ runner.temp }}/file-image-proof/ownership.json
+          if-no-files-found: error
+          retention-days: 14
+
+  refuse-unconfirmed:
+    needs: file-image-proof
+    if: >-
+      !cancelled() &&
+      needs.file-image-proof.result != 'success'
+    runs-on: ubuntu-22.04
+    permissions: {}
+    timeout-minutes: 2
+    steps:
+      - name: Refuse an unconfirmed image result
+        run: exit 1
