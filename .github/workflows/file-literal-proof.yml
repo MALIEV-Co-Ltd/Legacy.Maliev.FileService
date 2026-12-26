@@ -1,0 +1,181 @@
+name: File literal-source validation for issue 156
+
+on:
+  push:
+    branches: [codex/file-literal-proof-156]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: file-literal-proof-156
+  cancel-in-progress: false
+
+jobs:
+  file-literal-proof:
+    name: Supplementary File validation of efce8b5a
+    if: >-
+      github.repository == 'MALIEV-Co-Ltd/Legacy.Maliev.FileService' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/file-literal-proof-156' &&
+      vars.LEGACY_DEPLOY_ENABLED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      MalievWorkspaceRoot: ${{ github.workspace }}/.dependencies
+      VSTestCollect: XPlat Code Coverage
+      VSTestLogger: trx
+      VSTestResultsDirectory: ${{ github.workspace }}/runner-results
+    steps:
+      - name: Check out FileService
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: efce8b5aecb7d4c8319cb1f763213021d83abcf3
+      - name: Verify exact File source and preserve the original validation contract
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = efce8b5aecb7d4c8319cb1f763213021d83abcf3
+          test "$(git rev-parse 'HEAD^{tree}')" = abf5f76ee9b11065d0f8516d6dbaf10a758a2b56
+          state=$(git status --porcelain)
+          test -z "$state"
+          echo '51c53b095bf122470d84958d5bae30c62785c12aba738c95624f0ae7eee43496  .github/workflows/_build-and-test.yml' | sha256sum --check --strict
+          echo '9e4ada7b8cfe8f5d54e2f2e9dd71bbfaa2f6af449dcefe94ef9cd134b924f9a9  scripts/prove_local_date.py' | sha256sum --check --strict
+          echo '43571eeabb72ed1a1e2508fcaadd225f95e3941b640bc438e572252ba9b19741  .github/workflows/publish-image.yml' | sha256sum --check --strict
+      - name: Check out Legacy.Maliev.ServiceDefaults
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: MALIEV-Co-Ltd/Legacy.Maliev.ServiceDefaults
+          ref: abfd1a32cd6b4e96cd7657eb662d90f0d3dd9de0
+          path: .dependencies/Legacy.Maliev.ServiceDefaults
+          persist-credentials: false
+      - name: Check out Legacy.Maliev.CompatibilityContracts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: MALIEV-Co-Ltd/Legacy.Maliev.CompatibilityContracts
+          ref: fe17b8cea8ace3eef5434f8b29c9038f5c975613
+          path: .dependencies/Legacy.Maliev.CompatibilityContracts
+          persist-credentials: false
+      - name: Check out approved offline image-plan producer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: MALIEV-Co-Ltd/Legacy.Maliev.Workflows
+          ref: 0159e67a033712a7120d52173819e8bde214cf6e
+          path: .dependencies/Legacy.Maliev.Workflows
+          persist-credentials: false
+      - name: Check out immutable strict File consumer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: MALIEV-Co-Ltd/Legacy.Maliev.Intranet
+          ref: 3f5f7542c93cb085757130971c4fc7cf61043f01
+          path: .dependencies/Legacy.Maliev.Intranet
+          persist-credentials: false
+      - name: Verify exact consumer source before compilation
+        run: |
+          git -C .dependencies/Legacy.Maliev.Intranet show 3f5f7542c93cb085757130971c4fc7cf61043f01:Legacy.Maliev.Intranet/PurchaseOrders/LegacyFileClient.cs | sha256sum | awk '$1 != "98a4b2954e9dede6c3d237af1ae9b42198dec7f61835af22a61e601ded731bea" { exit 1 }'
+          echo 'a4a31a998cc168709d0914fa19b4836f5da219c73a3d6f99c7a2e40d15429758  .dependencies/Legacy.Maliev.Intranet/Legacy.Maliev.Intranet/PurchaseOrders/LegacyFileClient.cs' | sha256sum --check --strict
+      - name: Select the hosted SDK for owned startup children
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 11.0.x
+      - name: Supply the exact job SDK host to startup fixtures
+        shell: bash
+        run: |
+          host=$(command -v dotnet)
+          test -x "$host"
+          echo "DOTNET_HOST_PATH=$host" >> "$GITHUB_ENV"
+      - name: Validate .NET solution
+        uses: MALIEV-Co-Ltd/Legacy.Maliev.Workflows/actions/dotnet-validate@e3a6093324a24968876782153286f52db8b29fd8
+        with:
+          solution: Legacy.Maliev.FileService.slnx
+          dotnet-version: '11.0.x'
+          use-local-maliev-dependencies: 'true'
+      - name: Require original eight and seven additional startup boundary regressions
+        shell: bash
+        env:
+          GITHUB_ACTIONS: 'false'
+        run: |
+          set -euo pipefail
+          test "$(command -v dotnet)" = "$DOTNET_HOST_PATH"
+          timeout 600 dotnet test Legacy.Maliev.FileService.Tests/Legacy.Maliev.FileService.Tests.csproj --configuration Release --no-build --no-restore --filter FullyQualifiedName~FileStartupBoundaryTests --logger 'trx;LogFileName=startup.trx' --results-directory startup-results
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          import sys
+          sys.path.insert(0, 'scripts')
+          from prove_local_date import read_trx, reviewed_startup_additions, prior_inventory, require
+          tree = ET.parse('startup-results/startup.trx')
+          ns = {'t': 'http://microsoft.com/schemas/VisualStudio/TeamTest/2010'}
+          results = tree.findall('./t:Results/t:UnitTestResult', ns)
+          from collections import Counter
+          prefix = 'Legacy.Maliev.FileService.Tests.Startup.FileStartupBoundaryTests.'
+          expected = {
+              prefix + 'ActualApiEntryPoint_FailsOnceWithPrivateMetadataAndNoPlaintextFallback': 2,
+              prefix + 'EmbeddedNormalProgram_PreservesOriginalInitializationFailureAndCallerExitCode': 1,
+              prefix + 'StreamingReader_EnforcesBoundWithoutTruncatingAssertions': 2,
+              prefix + 'PartialStartUncertainty_RetainsExactHandleDirectoryAndOriginalFailure': 1,
+              prefix + 'UnsettledReaders_PreventDisposalAndRemovalUntilBothActuallyFinish': 1,
+              prefix + 'DirectoryCleanupFailure_PreservesPrimaryAndEveryCleanupFailureForRecovery': 1,
+          }
+          # Strict execution joins cover the entire additive roster before retaining
+          # the original eight-case gate below unchanged.
+          joined = read_trx('startup-results/startup.trx')
+          original = Counter({(row['className'], row['method'], row['testName']): row['executions']
+                              for row in prior_inventory()['rows'] if row['className'] == prefix.rstrip('.')})
+          additions = reviewed_startup_additions()
+          require(sum(original.values()) == 8 and sum(additions.values()) == 7, 'Startup scope changed')
+          require(len(joined) == 15 and Counter((row['class'], row['method'], row['name']) for row in joined)
+                  == original + additions, 'Expected exact original eight plus reviewed seven startup identities')
+          require(all(row['outcome'] == 'Passed' and not row['errorInfo'] for row in joined),
+                  'All fifteen startup cases must pass without ErrorInfo')
+          definitions = tree.findall('./t:TestDefinitions/t:UnitTest', ns)
+          definitions = [definition for definition in definitions
+                         if definition.find('t:TestMethod', ns).get('className', '').split(',', 1)[0].strip()
+                         + '.' + definition.find('t:TestMethod', ns).get('name', '').split('(', 1)[0] in expected]
+          original_ids = {definition.get('id') for definition in definitions}
+          results = [row for row in results if row.get('testId') in original_ids]
+          by_id = {}
+          for definition in definitions:
+              identity = definition.get('id')
+              method = definition.find('t:TestMethod', ns)
+              if not identity or identity in by_id or method is None:
+                  raise SystemExit('Missing or duplicated startup definition identity')
+              class_name = method.get('className', '').split(',', 1)[0].strip()
+              method_name = method.get('name', '').split('(', 1)[0]
+              by_id[identity] = class_name + '.' + method_name
+          ids = [row.get('testId') for row in results]
+          names = [row.get('testName', '') for row in results]
+          actual = Counter(by_id.get(identity, '') for identity in ids)
+          if (actual != expected or len(by_id) != 8 or set(ids) != set(by_id)
+                  or len(set(ids)) != 8 or len(set(names)) != 8
+                  or any(row.get('outcome') != 'Passed' for row in results)):
+              raise SystemExit('Expected all eight distinct passing startup boundary definitions and results')
+          PY
+      - name: Prove legacy machine-local upload date causally
+        timeout-minutes: 25
+        run: |-
+          python3 -B -m unittest discover -s scripts -p test_prove_local_date.py
+          python3 -B scripts/prove_local_date.py runner-results
+      - name: Gate owned production coverage
+        run: python3 scripts/verify-runner-coverage.py runner-results
+      - name: Preserve validation evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: file-validation-${{ github.sha }}
+          path: |
+            runner-results/
+            startup-results/
+          if-no-files-found: warn
+          retention-days: 7
+
+  refuse-unconfirmed:
+    needs: file-literal-proof
+    if: >-
+      !cancelled() &&
+      needs.file-literal-proof.result != 'success'
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 2
+    steps:
+      - name: Refuse an unconfirmed source qualification
+        run: exit 1
