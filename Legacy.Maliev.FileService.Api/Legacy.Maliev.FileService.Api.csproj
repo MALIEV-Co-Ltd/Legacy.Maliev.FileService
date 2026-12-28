@@ -21,6 +21,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.15" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.15" />
+    <PackageReference Include="OpenTelemetry.Exporter.Prometheus.AspNetCore" Version="[1.20.1-beta.1]" />
     <ProjectReference Include="..\Legacy.Maliev.FileService.Application\Legacy.Maliev.FileService.Application.csproj" />
     <ProjectReference Include="..\Legacy.Maliev.FileService.Data\Legacy.Maliev.FileService.Data.csproj" />
   </ItemGroup>
