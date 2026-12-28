@@ -31,10 +31,12 @@ NONPASSING_COUNTERS = {"error", "timeout", "aborted", "inconclusive", "passedBut
 
 
 # Keep the historical inventory immutable. Only the .NET 11 hosted lane opts
-# in to the separately reviewed fixture bytes and seven additional executions.
+# in to the reviewed fixture bytes, seven Redis cases and one metrics case.
 _NATIVE_FIXTURES = False
 HISTORICAL_FIXTURE_COMMIT = "8d75362ab65770539340310db2026832056d45bd"
 NATIVE_TEST_SOURCE_SHA256 = {
+    "Legacy.Maliev.FileService.Tests/OpenApi/LegacyUploadHealthHttpTests.cs":
+        "e002c9b336c073297e5657e6012dc2b32741df66bf2e13f687361614551c6080",
     "Legacy.Maliev.FileService.Tests/Data/RedisUploadAcquisitionOutcomeTests.cs":
         "238dffefa612d3ccedd66059a3cba7414f4872d7faa96467b087f7cbdff8417f",
     "Legacy.Maliev.FileService.Tests/Integration/LegacyLiteralDeleteHttpBoundaryTests.cs":
@@ -899,6 +901,7 @@ LEGACY_HEALTH_SOURCES = {
     "Legacy.Maliev.FileService.Tests/OpenApi/LegacyUploadHealthHttpTests.cs": "1fccbb62c46f99ecba8590507b8d65c897c7cb284d94339820379edd0120c39b",
 }
 LEGACY_HEALTH_CLASS = "Legacy.Maliev.FileService.Tests.OpenApi.LegacyUploadHealthHttpTests"
+METRICS_METHOD = "Metrics_MixedInstruments_ServeNumericSamplesWithoutProbingDependencies"
 LEGACY_HEALTH_METHODS = (
     "LegacyAndCurrentLiveness_StayAnonymousAndNeverEvaluateDependencies",
     "LegacyReadiness_PreservesUnhealthyStatusAndHidesPrivateDetails",
@@ -911,7 +914,8 @@ LEGACY_HEALTH_METHODS = (
 def reviewed_legacy_health_additions(source_root=None):
     root = Path(source_root or ".")
     for path, expected_hash in LEGACY_HEALTH_SOURCES.items():
-        require(digest((root / path).read_bytes()) == expected_hash, "Reviewed legacy health source changed")
+        reviewed = reviewed_fixture_hash(path, expected_hash, source_root)
+        require(digest((root / path).read_bytes()) == reviewed, "Reviewed legacy health source changed")
     return Counter((LEGACY_HEALTH_CLASS, method, LEGACY_HEALTH_CLASS + "." + method)
                    for method in LEGACY_HEALTH_METHODS)
 
@@ -937,13 +941,15 @@ def verify_full(path, inventory, include_literal_delete=True, include_signed_dow
     health_additions = reviewed_legacy_health_additions() if console_additions and include_legacy_health else Counter()
     expected_count = 1717 if health_additions else 1712 if console_additions else 1705 if size_additions else 1687 if prefix_additions else 1669 if validation_additions else 1666 if observation_additions else 1663 if null_additions else 1661 if sync_additions else 1655 if redis_additions else 1648 if move_additions else 1640 if signed_additions else 1637 if include_literal_delete else 1614
     native = native_additions() if _NATIVE_FIXTURES else Counter()
+    metrics = Counter()
     if _NATIVE_FIXTURES:
         require_native_fixtures(Path.cwd())
         require(expected_count == 1717, "Native acceptance must retain the entire historical roster")
-        expected_count += sum(native.values())
+        metrics[(LEGACY_HEALTH_CLASS, METRICS_METHOD, LEGACY_HEALTH_CLASS + "." + METRICS_METHOD)] = 1
+        expected_count += sum(native.values()) + 1
     require(len(rows) == expected_count and all(r["outcome"] == "Passed" and not r["errorInfo"] for r in rows), "Full suite must pass exact reviewed roster")
     prior = Counter({(r["className"], r["method"], r["testName"]): r["executions"] for r in inventory["rows"]})
-    expected = prior + new_identities() + additions + reconcile_additions + startup_additions + literal_additions + signed_additions + move_additions + redis_additions + sync_additions + null_additions + observation_additions + validation_additions + prefix_additions + size_additions + console_additions + health_additions + native
+    expected = prior + new_identities() + additions + reconcile_additions + startup_additions + literal_additions + signed_additions + move_additions + redis_additions + sync_additions + null_additions + observation_additions + validation_additions + prefix_additions + size_additions + console_additions + health_additions + native + metrics
     require(sum(prior.values()) == 1567 and sum(expected.values()) == expected_count
             and Counter((r["class"], r["method"], r["name"]) for r in rows) == expected,
             "Full suite changed accepted1637 or reviewed signed download identities")
