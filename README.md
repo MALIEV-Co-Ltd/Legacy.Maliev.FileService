@@ -3,7 +3,7 @@
 [![PR validation](https://github.com/MALIEV-Co-Ltd/Legacy.Maliev.FileService/actions/workflows/pr-validation.yml/badge.svg)](https://github.com/MALIEV-Co-Ltd/Legacy.Maliev.FileService/actions/workflows/pr-validation.yml)
 [![Main CI](https://github.com/MALIEV-Co-Ltd/Legacy.Maliev.FileService/actions/workflows/ci-main.yml/badge.svg)](https://github.com/MALIEV-Co-Ltd/Legacy.Maliev.FileService/actions/workflows/ci-main.yml)
 
-Public, sanitized .NET 10 compatibility service extracted from the old
+Public, sanitized .NET 11 compatibility service extracted from the old
 `Maliev.UploadService` in the private `maliev-web` monorepo. It preserves the
 legacy file HTTP and JSON contracts while replacing embedded Google credentials,
 direct-to-final uploads, and unverified signed URLs with explicit security boundaries.
