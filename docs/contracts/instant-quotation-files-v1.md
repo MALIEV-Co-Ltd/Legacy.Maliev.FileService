@@ -93,6 +93,8 @@ The declared part media type must match this matrix. `application/octet-stream` 
 | `.glb` | `model/gltf-binary`, `application/octet-stream` |
 | `.gltf` | `model/gltf+json`, `application/octet-stream` |
 
+Retrying an identical upload while its reservation is active returns `409 upload_in_progress`. After the configured operation lease expires, an identical upload retry can claim the stale PostgreSQL `xmin` version atomically and reconcile the exact object generation before resuming work. When enabled, background reconciliation checks the digest, signature, and scanner result before admitting recovered content from stale `pending`, `uploaded`, or `unknown` records. Deletion always requires an exact stored generation.
+
 ## Read an admitted clean upload
 
 `GET /file/v1/instant-quotation/sessions/{sessionId}/files/{fileId}/content`
@@ -102,6 +104,8 @@ This server-to-server endpoint requires the Web service's authenticated platform
 Only an unexpired, owner-matched session and an exact session-owned `clean` file may be read. FileService downloads only the recorded private object generation, bounds the download by its persisted size and the 200 MiB historical stored-file limit, verifies exact length and SHA-256, and rechecks session and PostgreSQL file state before returning bytes. New uploads are capped at 100 MiB. Finalized, removed, pending, and missing files are not readable through this route. A concurrent state/version change rejects the read. This is a byte-access contract only: it does not authorize geometry, simulation, DFM, or pricing decisions.
 
 Success is `200 OK` with the previously validated media type, binary content, `Cache-Control: no-store`, and `X-Content-Type-Options: nosniff`. The BFF should close the stream promptly and must not cache or publish the bytes. Authentication, permission, capability, and dependency failures use the same stable problem contract as the other routes; a missing file is indistinguishable from a foreign file.
+
+If the content read returns `503 dependency_unavailable`, the problem response also carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
 
 ## Finalize selected files
 
@@ -152,20 +156,20 @@ Required header: `X-Quote-Session-Token`.
 
 Required platform permission: `legacy-file.uploads.delete`. The three POST operations use `legacy-file.uploads.create`.
 
-Success: `204 No Content`. Removal is idempotent: retrying an already removed file returns 204 without another storage operation.
+A `204 No Content` response confirms removal from the session. Temporary object cleanup may still be pending when an authorized retry returns 204.
 
 | Recorded file state | Removal result |
 |---|---|
-| `clean`, `failed`, `unknown` | Conditionally delete the temporary object by its exact recorded generation, then record `removed`; return 204. |
-| `removed` | Perform no storage operation; return 204. |
-| `pending`, `uploaded` | Return 409 `upload_in_progress`; retry after the in-flight operation resolves. |
+| `clean`, `failed`, `unknown` | Save `removed` first. If a temporary object generation is recorded, conditionally delete that exact generation and save the cleanup result. If the recorded generation is already absent, the storage deletion counts as successful. Return 204 on success. |
+| `removed` | Return 204 without another storage operation. |
+| `pending`, `uploaded` | Return `409 upload_in_progress` without changing the file or deleting the object. Wait for the upload to finish before retrying DELETE. |
 | `finalized` | Return 403 `session_forbidden`; never delete a file already linked to a quotation request. |
 
-An HTTP request abort cancels the in-flight operation through the request cancellation token. It is not converted to a 2xx response or a definitive failed state. If the durable outcome is ambiguous, retry the identical operation using its original idempotency key where that route requires one.
+An HTTP request abort cancels the in-flight operation through the request cancellation token. It is not converted to a 2xx response or a definitive failed state. Cancellation does not undo a removal that was already saved. If the durable outcome is ambiguous, retry the identical operation using its original idempotency key where that route requires one.
 
-Fresh in-flight reservations return `409 upload_in_progress`. After the configured operation lease expires, an identical retry atomically claims the stale PostgreSQL `xmin` version and reconciles the deterministic exact object generation before resuming work. Background lifecycle reconciliation applies the same digest, signature, and scanner gates to stale `pending`, `uploaded`, and `unknown` records; deletion is always authorized by an exact stored generation.
+If the conditional deletion or the cleanup update fails after removal for a reason other than cancellation, FileService returns `503 dependency_unavailable`. When background cleanup is enabled, a later sweep can retry the recorded generation once the file record has been inactive for at least the configured operation lease (`OperationLeaseTimeout`). Retry DELETE with backoff to confirm removal from the session.
 
-Removal can return 503 `outcome_unknown` when a conditional object deletion or durable state write has an ambiguous outcome. Because DELETE has no idempotency-key header, retry the same session/file DELETE; its recorded `removed` state makes the successful replay return 204 without another object deletion.
+For every DELETE retry, including after `409 upload_in_progress` or `503 outcome_unknown`, use the same session, file and `X-Quote-Session-Token`. The shared problem detail mentions an idempotency key. DELETE has no `Idempotency-Key` header.
 
 ## Errors
 
@@ -175,10 +179,10 @@ Errors use `application/problem+json` and RFC ProblemDetails with a stable `code
 |---:|---|---|
 | 400 | `validation_error` | Headers, filename metadata, multipart shape, digest syntax, or selection is invalid. |
 | 401 | `platform_authentication_required` | The caller has no accepted authenticated platform identity. |
-| 403 | `permission_forbidden` | The authenticated platform identity lacks the operation's required create or delete permission. |
-| 403 | `session_forbidden` | The session token cannot authorize the requested session. |
+| 403 | `permission_forbidden` | The authenticated platform identity lacks the required create, read or delete permission. |
+| 403 | `session_forbidden` | The session or file cannot be authorized for this operation. This includes attempts to remove a finalized file. |
 | 409 | `idempotency_conflict` | The same idempotency key was already bound to a different request fingerprint. |
-| 409 | `upload_in_progress` | An identical upload or finalization reservation is still pending. |
+| 409 | `upload_in_progress` | An identical upload or finalization is in progress, or DELETE targets a `pending` or `uploaded` file. |
 | 413 | `payload_too_large` | Actual streamed file bytes exceed 100 MiB. |
 | 415 | `unsupported_media_type` | The declared media type is invalid, unsupported, or mismatched with the extension. |
 | 422 | `unsafe_content` | The file signature, digest, or malware scan made the upload unsafe to accept. |
@@ -204,5 +208,5 @@ Authentication also produces `WWW-Authenticate: Bearer`. Permission denial uses 
 - Treat `sessionToken` and every idempotency key as secrets; keep the session token at the BFF and do not put either value in URLs or logs.
 - Retry an interrupted upload or finalization with the same session, token, idempotency key, and identical request content.
 - An identical completed retry returns the recorded result. Reusing a key with changed bytes, digest, metadata, quotation request, or file selection returns `idempotency_conflict`.
-- For `outcome_unknown`, retry the identical request with the same idempotency key until the authoritative result can be reconciled.
+- For `outcome_unknown`, retry the identical request. Reuse the original idempotency key for upload or finalization. Follow the [removal instructions](#remove-a-pre-finalization-file) for DELETE.
 - For `dependency_unavailable`, retry with backoff. Cancellation is driven by the HTTP request abort token, remains a request abort, and is not rewritten as a successful or definitive failed outcome.
