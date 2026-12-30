@@ -31,10 +31,12 @@ NONPASSING_COUNTERS = {"error", "timeout", "aborted", "inconclusive", "passedBut
 
 
 # Keep the historical inventory immutable. Only the .NET 11 hosted lane opts
-# in to the reviewed fixture bytes, seven Redis cases and one metrics case.
+# in to the reviewed fixture bytes, seven Redis cases, one metrics case and two file responses.
 _NATIVE_FIXTURES = False
 HISTORICAL_FIXTURE_COMMIT = "8d75362ab65770539340310db2026832056d45bd"
 NATIVE_TEST_SOURCE_SHA256 = {
+    "Legacy.Maliev.FileService.Tests/Controllers/InstantQuotationFileResponseHttpTests.cs":
+        "464baba73f4f6b4d07e33241b81cbbab2ce6e75e196c3fb55e012aac0bf893a6",
     "Legacy.Maliev.FileService.Tests/OpenApi/LegacyUploadHealthHttpTests.cs":
         "e002c9b336c073297e5657e6012dc2b32741df66bf2e13f687361614551c6080",
     "Legacy.Maliev.FileService.Tests/Data/RedisUploadAcquisitionOutcomeTests.cs":
@@ -45,6 +47,11 @@ NATIVE_TEST_SOURCE_SHA256 = {
         "d4ea62480643be01189faa8b9e8c2886a027a22ef5f9166f07fe6a24032bf633",
     "Legacy.Maliev.FileService.Tests/Data/RedisUploadIdempotencyTransportDiagnosticsTests.cs":
         "7215e1a9552d60957cbd879e70c75c6ebb83e3e250a083b574332d0bbba24f86",
+}
+FILE_RESPONSE_CLASS = "Legacy.Maliev.FileService.Tests.Controllers.InstantQuotationFileResponseHttpTests"
+FILE_RESPONSE_METHODS = {
+    "Remove_PendingUploadReturnsConflictWithoutRetry": "a6f51810-671a-6082-054f-8f693323bf32",
+    "ReadClean_UnavailableReturnsServiceUnavailableWithPrivateHeaders": "0964a43a-6c1a-c41a-7c68-e6801eef58cc",
 }
 REDIS_MODEL_CLASS = "Legacy.Maliev.FileService.Tests.Data.RedisUploadAcquisitionOutcomeTests"
 NATIVE_REDIS_MODEL_METHOD = "PendingMissingLease_FailsClosedWhenGuardedWritesKeepLosingTheRace"
@@ -129,6 +136,8 @@ def read_trx(path, strict_clean_run=True):
         require(identity in identities and identity not in seen, "Invalid/duplicate result join")
         seen.add(identity)
         cls, method, name, execution_id = identities[identity]
+        if _NATIVE_FIXTURES and cls == FILE_RESPONSE_CLASS:
+            require(FILE_RESPONSE_METHODS.get(method) == identity, "Unexpected file response test identity")
         require(trx_guid(result.get("executionId")) == execution_id and result.get("testName") == name, "Result identity mismatch")
         rows.append({"class": cls, "method": method, "name": name, "outcome": result.get("outcome"),
                      "message": result.findtext("t:Output/t:ErrorInfo/t:Message", default="", namespaces=NS).strip(),
@@ -942,14 +951,18 @@ def verify_full(path, inventory, include_literal_delete=True, include_signed_dow
     expected_count = 1717 if health_additions else 1712 if console_additions else 1705 if size_additions else 1687 if prefix_additions else 1669 if validation_additions else 1666 if observation_additions else 1663 if null_additions else 1661 if sync_additions else 1655 if redis_additions else 1648 if move_additions else 1640 if signed_additions else 1637 if include_literal_delete else 1614
     native = native_additions() if _NATIVE_FIXTURES else Counter()
     metrics = Counter()
+    responses = Counter()
     if _NATIVE_FIXTURES:
         require_native_fixtures(Path.cwd())
         require(expected_count == 1717, "Native acceptance must retain the entire historical roster")
         metrics[(LEGACY_HEALTH_CLASS, METRICS_METHOD, LEGACY_HEALTH_CLASS + "." + METRICS_METHOD)] = 1
-        expected_count += sum(native.values()) + 1
+        responses = Counter((FILE_RESPONSE_CLASS, method, FILE_RESPONSE_CLASS + "." + method)
+                            for method in FILE_RESPONSE_METHODS)
+        expected_count += sum(native.values()) + 1 + sum(responses.values())
+        require(len(responses) == 2 and expected_count == 1727, "Expected both file responses and the prior native suite")
     require(len(rows) == expected_count and all(r["outcome"] == "Passed" and not r["errorInfo"] for r in rows), "Full suite must pass exact reviewed roster")
     prior = Counter({(r["className"], r["method"], r["testName"]): r["executions"] for r in inventory["rows"]})
-    expected = prior + new_identities() + additions + reconcile_additions + startup_additions + literal_additions + signed_additions + move_additions + redis_additions + sync_additions + null_additions + observation_additions + validation_additions + prefix_additions + size_additions + console_additions + health_additions + native + metrics
+    expected = prior + new_identities() + additions + reconcile_additions + startup_additions + literal_additions + signed_additions + move_additions + redis_additions + sync_additions + null_additions + observation_additions + validation_additions + prefix_additions + size_additions + console_additions + health_additions + native + metrics + responses
     require(sum(prior.values()) == 1567 and sum(expected.values()) == expected_count
             and Counter((r["class"], r["method"], r["name"]) for r in rows) == expected,
             "Full suite changed accepted1637 or reviewed signed download identities")
