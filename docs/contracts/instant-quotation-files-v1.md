@@ -93,7 +93,7 @@ The declared part media type must match this matrix. `application/octet-stream` 
 | `.glb` | `model/gltf-binary`, `application/octet-stream` |
 | `.gltf` | `model/gltf+json`, `application/octet-stream` |
 
-Retrying an upload while its reservation is active returns `409 upload_in_progress`. After the configured operation lease expires, an identical upload retry can claim the stale PostgreSQL `xmin` version atomically and reconcile the exact object generation before resuming work. Background reconciliation applies the same digest, signature, and scanner checks to stale `pending`, `uploaded`, and `unknown` records. Deletion always requires an exact stored generation.
+Retrying an identical upload while its reservation is active returns `409 upload_in_progress`. After the configured operation lease expires, an identical upload retry can claim the stale PostgreSQL `xmin` version atomically and reconcile the exact object generation before resuming work. When enabled, background reconciliation checks the digest, signature, and scanner result before admitting recovered content from stale `pending`, `uploaded`, or `unknown` records. Deletion always requires an exact stored generation.
 
 ## Read an admitted clean upload
 
@@ -160,14 +160,14 @@ A `204 No Content` response confirms removal from the session. Temporary object 
 
 | Recorded file state | Removal result |
 |---|---|
-| `clean`, `failed`, `unknown` | Save `removed` first. If a temporary object generation is recorded, conditionally delete that exact generation and save the cleanup result. Return 204 on success. |
+| `clean`, `failed`, `unknown` | Save `removed` first. If a temporary object generation is recorded, conditionally delete that exact generation and save the cleanup result. If the recorded generation is already absent, the storage deletion counts as successful. Return 204 on success. |
 | `removed` | Return 204 without another storage operation. |
 | `pending`, `uploaded` | Return `409 upload_in_progress` without changing the file or deleting the object. Wait for the upload to finish before retrying DELETE. |
 | `finalized` | Return 403 `session_forbidden`; never delete a file already linked to a quotation request. |
 
-An HTTP request abort cancels the in-flight operation through the request cancellation token. It is not converted to a 2xx response or a definitive failed state. If the durable outcome is ambiguous, retry the identical operation using its original idempotency key where that route requires one.
+An HTTP request abort cancels the in-flight operation through the request cancellation token. It is not converted to a 2xx response or a definitive failed state. Cancellation does not undo a removal that was already saved. If the durable outcome is ambiguous, retry the identical operation using its original idempotency key where that route requires one.
 
-If the conditional deletion or the cleanup update fails after removal for a reason other than cancellation, FileService returns `503 dependency_unavailable`. When enabled, background cleanup can retry a recorded generation after the retry delay. Retry DELETE with backoff to confirm removal from the session.
+If the conditional deletion or the cleanup update fails after removal for a reason other than cancellation, FileService returns `503 dependency_unavailable`. When background cleanup is enabled, a later sweep can retry the recorded generation once the file record has been inactive for at least the configured operation lease (`OperationLeaseTimeout`). Retry DELETE with backoff to confirm removal from the session.
 
 For every DELETE retry, including after `409 upload_in_progress` or `503 outcome_unknown`, use the same session, file and `X-Quote-Session-Token`. The shared problem detail mentions an idempotency key. DELETE has no `Idempotency-Key` header.
 
